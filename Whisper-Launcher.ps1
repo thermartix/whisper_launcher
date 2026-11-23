@@ -40,6 +40,14 @@ function Get-SelectedSettings {
         if ($combo.SelectedIndex -lt 0) { throw "Choose a value for $($combo.AccessibleName)." }
         $selected[$name] = $combo.Tag[$combo.SelectedItem]
     }
+    $pair = @($mixedFirst.Tag[$mixedFirst.SelectedItem], $mixedSecond.Tag[$mixedSecond.SelectedItem])
+    if ($selected.language -eq 'multilingual' -and ($pair[0] -or $pair[1])) {
+        if (-not $pair[0] -or -not $pair[1] -or $pair[0] -ceq $pair[1]) {
+            throw 'Choose two different mixed languages, or leave both as Any language.'
+        }
+    }
+    # Retain the pair when switching modes; only mixed-language runs apply it.
+    $selected['mixed_languages'] = if ($pair[0] -and $pair[1] -and $pair[0] -cne $pair[1]) { $pair } else { $null }
     $selected['word_timestamps'] = $wordTimestamps.Checked
     $selected['normalize_audio'] = $normalizeAudio.Checked
     $selected['condition_on_previous_text'] = $previousText.Checked
@@ -130,18 +138,18 @@ $form.Text = 'Whisper Launcher'
 $form.StartPosition = 'CenterScreen'
 $form.Font = [System.Drawing.Font]::new('Segoe UI', 10)
 $form.AutoScaleMode = 'Font'
-$form.ClientSize = [System.Drawing.Size]::new(800, 790)
-$form.MinimumSize = [System.Drawing.Size]::new(720, 740)
+$form.ClientSize = [System.Drawing.Size]::new(800, 858)
+$form.MinimumSize = [System.Drawing.Size]::new(720, 808)
 
 $layout = [System.Windows.Forms.TableLayoutPanel]::new()
 $layout.Dock = 'Fill'
 $layout.Padding = [System.Windows.Forms.Padding]::new(16)
 $layout.ColumnCount = 3
-$layout.RowCount = 16
+$layout.RowCount = 18
 [void]$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Absolute', 156))
 [void]$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent', 100))
 [void]$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('AutoSize'))
-for ($row = 0; $row -lt 15; $row++) {
+for ($row = 0; $row -lt 17; $row++) {
     [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
 }
 [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new('Percent', 100))
@@ -184,8 +192,30 @@ $fields = [ordered]@{}
 Add-Setting 1 'model' 'Model' $models
 Add-Setting 2 'device' 'Device' ([ordered]@{'Automatic (NVIDIA or CPU)'='auto'; 'CPU'='cpu'; 'NVIDIA CUDA'='cuda'})
 Add-Setting 3 'language' 'Source language' $languages
-Add-Setting 4 'task' 'Task' ([ordered]@{'Transcribe'='transcribe'; 'Translate to English'='translate'})
-Add-Setting 5 'output_format' 'Output format' ([ordered]@{
+# Store the two selectors together as mixed_languages in saved and per-run settings.
+$mixedChoices = [ordered]@{'Any language'=$null}
+foreach ($language in $options.languages.PSObject.Properties) {
+    $mixedChoices["$($language.Value) ($($language.Name))"] = $language.Name
+}
+foreach ($index in 0, 1) {
+    $name = 'mixed_language_' + $index
+    $code = if ($settings.mixed_languages -and $settings.mixed_languages.Count -eq 2) { $settings.mixed_languages[$index] } else { $null }
+    $settings | Add-Member -NotePropertyName $name -NotePropertyValue $code -Force
+    Add-Setting (4 + $index) $name ('Mixed language ' + (1 + $index)) $mixedChoices
+}
+$mixedFirst = $fields['mixed_language_0']
+$mixedSecond = $fields['mixed_language_1']
+$fields.Remove('mixed_language_0')
+$fields.Remove('mixed_language_1')
+$updateMixedLanguages = {
+    $enabled = $fields['language'].Tag[$fields['language'].SelectedItem] -eq 'multilingual'
+    $mixedFirst.Enabled = $enabled
+    $mixedSecond.Enabled = $enabled
+}
+$fields['language'].Add_SelectedIndexChanged($updateMixedLanguages)
+& $updateMixedLanguages
+Add-Setting 6 'task' 'Task' ([ordered]@{'Transcribe'='transcribe'; 'Translate to English'='translate'})
+Add-Setting 7 'output_format' 'Output format' ([ordered]@{
     'SubRip subtitles (.srt)'='srt'
     'Plain text (.txt)'='txt'
     'WebVTT subtitles (.vtt)'='vtt'
@@ -199,10 +229,13 @@ $wordTimestamps.Text = 'Word-by-word timing (SRT, VTT, JSON)'
 $wordTimestamps.AccessibleName = 'Word-by-word timing'
 $wordTimestamps.AutoSize = $true
 $wordTimestamps.Checked = $settings.word_timestamps -is [bool] -and $settings.word_timestamps
-$layout.Controls.Add($wordTimestamps, 1, 6)
+$layout.Controls.Add($wordTimestamps, 1, 8)
 $layout.SetColumnSpan($wordTimestamps, 2)
 $toolTips = [System.Windows.Forms.ToolTip]::new()
 $toolTips.AutoPopDelay = 15000
+foreach ($combo in $mixedFirst, $mixedSecond) {
+    $toolTips.SetToolTip($combo, 'Select two different languages to choose between for each speech chunk. Leave both as Any language for unrestricted detection. Short switches within a sentence can still be difficult.')
+}
 $toolTips.SetToolTip($wordTimestamps, 'SRT: one subtitle per word. VTT: inline word-start times. JSON: word start/end times. Also included with All formats.')
 $outputFormat = $fields['output_format']
 $updateWordTimestamps = {
@@ -213,7 +246,7 @@ $updateWordTimestamps = {
 $outputFormat.Add_SelectedIndexChanged($updateWordTimestamps)
 & $updateWordTimestamps
 
-Add-Setting 7 'decoding_preset' 'Decoding preset' ([ordered]@{
+Add-Setting 9 'decoding_preset' 'Decoding preset' ([ordered]@{
     'Standard'='standard'
     'Accuracy (5 beams, slower)'='accuracy'
 })
@@ -222,7 +255,7 @@ $normalizeAudio.Text = 'Normalize quiet speech (noise check only when boosting)'
 $normalizeAudio.AccessibleName = 'Normalize quiet speech'
 $normalizeAudio.AutoSize = $true
 $normalizeAudio.Checked = $settings.normalize_audio -is [bool] -and $settings.normalize_audio
-$layout.Controls.Add($normalizeAudio, 1, 8)
+$layout.Controls.Add($normalizeAudio, 1, 10)
 $layout.SetColumnSpan($normalizeAudio, 2)
 $toolTips.SetToolTip($normalizeAudio, 'Raise quiet sections by at most 12 dB with peak protection. Reduce stationary noise gently only in boosted sections with a measurable noise floor. Original media and timestamps are preserved.')
 
@@ -233,7 +266,7 @@ $previousText.AutoSize = $true
 $previousText.Checked = if ($settings.condition_on_previous_text -is [bool]) {
     $settings.condition_on_previous_text
 } else { $settings.decoding_preset -ne 'accuracy' -and $settings.language -ne 'multilingual' }
-$layout.Controls.Add($previousText, 1, 9)
+$layout.Controls.Add($previousText, 1, 11)
 $layout.SetColumnSpan($previousText, 2)
 $toolTips.SetToolTip($previousText, 'Off helps prevent repetition and errors carrying into later windows. Vocabulary stays available with either choice. Selecting Accuracy turns this off; you can turn it back on.')
 $fields['decoding_preset'].Add_SelectedIndexChanged({
@@ -246,11 +279,11 @@ $hallucinationFilter.Text = 'Filter possible hallucinations near long silences'
 $hallucinationFilter.AccessibleName = 'Filter silence hallucinations'
 $hallucinationFilter.AutoSize = $true
 $hallucinationFilter.Checked = $settings.hallucination_filter -is [bool] -and $settings.hallucination_filter
-$layout.Controls.Add($hallucinationFilter, 1, 10)
+$layout.Controls.Add($hallucinationFilter, 1, 12)
 $layout.SetColumnSpan($hallucinationFilter, 2)
 $toolTips.SetToolTip($hallucinationFilter, 'Use word alignment to skip possible hallucinations around silences longer than 2 seconds. Can add processing time even for TXT/TSV. Test against quiet speech before relying on the filter.')
 
-Add-Label 11 'Names / vocabulary'
+Add-Label 13 'Names / vocabulary'
 $vocabulary = [System.Windows.Forms.TextBox]::new()
 $vocabulary.AccessibleName = 'Names and vocabulary'
 $vocabulary.Multiline = $true
@@ -258,21 +291,21 @@ $vocabulary.ScrollBars = 'Vertical'
 $vocabulary.Height = 58
 $vocabulary.Dock = 'Fill'
 $vocabulary.Text = [string]$settings.vocabulary
-$layout.Controls.Add($vocabulary, 1, 11)
+$layout.Controls.Add($vocabulary, 1, 13)
 $layout.SetColumnSpan($vocabulary, 2)
 $toolTips.SetToolTip($vocabulary, 'Add names such as Ainhoa, Tzeitel, separated by commas, semicolons or new lines. These have priority over glossary terms. Hints guide recognition; they do not force replacements.')
 
-Add-Label 12 'Glossary text file'
+Add-Label 14 'Glossary text file'
 $glossaryPath = [System.Windows.Forms.TextBox]::new()
 $glossaryPath.AccessibleName = 'Glossary text file'
 $glossaryPath.Dock = 'Fill'
 $glossaryPath.Text = [string]$settings.glossary_path
-$layout.Controls.Add($glossaryPath, 1, 12)
+$layout.Controls.Add($glossaryPath, 1, 14)
 $glossaryBrowse = [System.Windows.Forms.Button]::new()
 $glossaryBrowse.Text = 'Browse...'
 $glossaryBrowse.AccessibleName = 'Browse glossary'
 $glossaryBrowse.AutoSize = $true
-$layout.Controls.Add($glossaryBrowse, 2, 12)
+$layout.Controls.Add($glossaryBrowse, 2, 14)
 $toolTips.SetToolTip($glossaryPath, 'Optional UTF-8 text file, one phrase per line; # starts a comment line. Relative paths refer to the launcher folder. Clear this field for recordings unrelated to the glossary.')
 $glossaryBrowse.Add_Click({
     $dialog = [System.Windows.Forms.OpenFileDialog]::new()
@@ -295,14 +328,14 @@ $save = [System.Windows.Forms.Button]::new()
 $save.Text = 'Save as defaults'
 $save.AutoSize = $true
 $actions.Controls.AddRange(@($start, $save))
-$layout.Controls.Add($actions, 0, 13)
+$layout.Controls.Add($actions, 0, 15)
 $layout.SetColumnSpan($actions, 3)
 $form.AcceptButton = $start
 
 $status = [System.Windows.Forms.Label]::new()
 $status.Text = 'Choose an audio or video file to get started.'
 $status.AutoSize = $true
-$layout.Controls.Add($status, 0, 14)
+$layout.Controls.Add($status, 0, 16)
 $layout.SetColumnSpan($status, 3)
 
 $log = [System.Windows.Forms.TextBox]::new()
@@ -311,7 +344,7 @@ $log.Multiline = $true
 $log.ReadOnly = $true
 $log.ScrollBars = 'Vertical'
 $log.Dock = 'Fill'
-$layout.Controls.Add($log, 0, 15)
+$layout.Controls.Add($log, 0, 17)
 $layout.SetColumnSpan($log, 3)
 if ($settingsWarning) { $log.Text = $settingsWarning }
 

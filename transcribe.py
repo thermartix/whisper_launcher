@@ -101,13 +101,20 @@ def load_settings(path=DEFAULT_SETTINGS):
     settings = json.loads(path.read_text(encoding="utf-8-sig"))
     keys = {"model", "language", "task", "output_format"}
     optional = {"device", "word_timestamps", "normalize_audio", "decoding_preset",
-                "condition_on_previous_text", "hallucination_filter", "vocabulary", "glossary_path"}
+                "condition_on_previous_text", "hallucination_filter", "vocabulary", "glossary_path", "mixed_languages"}
     if not isinstance(settings, dict) or settings.keys() - optional != keys:
         raise ValueError("whisper-settings.json requires model, language, task, and output_format.")
 
     model = settings["model"]
     language = settings["language"]
     task = settings["task"]
+    pair = settings.get("mixed_languages")
+    if pair is not None:
+        languages = json.loads((ROOT / "whisper-options.json").read_text(encoding="utf-8-sig"))["languages"]
+        if (not isinstance(pair, list) or len(pair) != 2
+                or any(not isinstance(code, str) or code not in languages for code in pair)
+                or pair[0] == pair[1]):
+            raise ValueError("Set mixed_languages to null or two different language codes, such as ['cs', 'en'].")
     if language == MIXED_LANGUAGES:
         from faster_whisper import available_models
     else:
@@ -351,6 +358,26 @@ def infer(audio, settings, preference):
     return run_model(audio, settings, "cpu")
 
 
+class RestrictedLanguageModel:
+    """Limit the pinned backend's initial and per-clip language choices to a pair."""
+
+    def __init__(self, model, languages):
+        self._model = model
+        self._tokens = {f"<|{code}|>" for code in languages}
+
+    def __getattr__(self, name):
+        return getattr(self._model, name)
+
+    def detect_language(self, *args, **kwargs):
+        # CTranslate2 returns each batch item's language probabilities in descending order.
+        # Keep original probabilities; restricting candidates does not increase confidence.
+        batches = self._model.detect_language(*args, **kwargs)
+        restricted = [[item for item in batch if item[0] in self._tokens] for batch in batches]
+        if any(len(batch) != 2 for batch in restricted):
+            raise ValueError("The model does not support both selected mixed languages.")
+        return restricted
+
+
 def run_mixed_model(audio, clips, settings, device, model_path):
     from faster_whisper import WhisperModel
     from tqdm import tqdm
@@ -363,6 +390,11 @@ def run_mixed_model(audio, clips, settings, device, model_path):
         compute_type="int8_float16" if device == "cuda" else "int8",
         local_files_only=True,
     )
+    pair = settings.get("mixed_languages")
+    if pair:
+        # Both WhisperModel.detect_language and its decoding loop use this native interface.
+        model.model = RestrictedLanguageModel(model.model, pair)
+        print(f"Choosing between {pair[0]} and {pair[1]} for each speech chunk.")
     prompt = vocabulary_prompt(settings, lambda text: model.hf_tokenizer.encode(text).ids)
     if prompt:
         limit_prompt_history(model)

@@ -21,6 +21,11 @@ $script:AssertLauncher = {
     $form.PerformLayout()
     $layout.PerformLayout()
     $selected = Get-SelectedSettings
+    if ($script:SettingsCase -eq 'pair') {
+        if (($selected.mixed_languages -join ',') -ne 'cs,en' -or -not $mixedFirst.Enabled -or -not $mixedSecond.Enabled) {
+            throw 'The mixed-language pair was not restored.'
+        }
+    }
     if ($script:SettingsCase -eq 'current') {
         if ($selected.decoding_preset -ne 'accuracy' -or -not $selected.normalize_audio -or
             $selected.condition_on_previous_text -or -not $selected.hallucination_filter -or
@@ -35,13 +40,32 @@ $script:AssertLauncher = {
                 $bitmap.Save($script:RenderPath, [Drawing.Imaging.ImageFormat]::Png)
             } finally { $bitmap.Dispose() }
         }
-    } else {
+    } elseif ($script:SettingsCase -eq 'legacy') {
         if ($selected.decoding_preset -ne 'standard' -or $selected.normalize_audio -or
             -not $selected.condition_on_previous_text -or $selected.hallucination_filter -or
             $selected.vocabulary -or $selected.glossary_path -or $selected.device -ne 'cpu') {
             throw 'Opening old settings changed the legacy behavior.'
         }
     }
+    $fields['language'].SelectedItem = 'Mixed languages (faster-whisper)'
+    $mixedFirst.SelectedIndex = 0
+    $mixedSecond.SelectedIndex = 0
+    if (-not $mixedFirst.Enabled -or -not $mixedSecond.Enabled -or (Get-SelectedSettings).mixed_languages) {
+        throw 'Mixed-language selectors did not enable with unrestricted defaults.'
+    }
+    $mixedFirst.SelectedItem = 'Czech (cs)'
+    $invalid = $false
+    try { $null = Get-SelectedSettings } catch { $invalid = $true }
+    if (-not $invalid) { throw 'A partial language pair was accepted.' }
+    $mixedSecond.SelectedItem = 'Czech (cs)'
+    $invalid = $false
+    try { $null = Get-SelectedSettings } catch { $invalid = $true }
+    if (-not $invalid) { throw 'Duplicate mixed languages were accepted.' }
+    $mixedSecond.SelectedItem = 'English (en)'
+    if (((Get-SelectedSettings).mixed_languages -join ',') -ne 'cs,en') { throw 'The selected pair was lost.' }
+    $fields['language'].SelectedItem = 'Auto-detect'
+    if ($mixedFirst.Enabled -or $mixedSecond.Enabled) { throw 'Mixed selectors remained enabled in single-language mode.' }
+    $fields['language'].SelectedItem = 'Mixed languages (faster-whisper)'
     $fields['decoding_preset'].SelectedIndex = 0
     $fields['decoding_preset'].SelectedIndex = 1
     if ($previousText.Checked) { throw 'Accuracy did not reset previous-text conditioning.' }
@@ -54,13 +78,13 @@ $script:AssertLauncher = {
     Save-Settings ($selected | ConvertTo-Json)
     $saved = Get-Content -LiteralPath $SettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $saved.condition_on_previous_text -or $saved.normalize_audio -or
-        $saved.glossary_path -ne $null -or $saved.vocabulary -ne $testNames) {
+        $saved.glossary_path -ne $null -or $saved.vocabulary -ne $testNames -or ($saved.mixed_languages -join ',') -ne 'cs,en') {
         throw 'Saving lost an override, Unicode vocabulary, or an empty glossary.'
     }
     $form.Size = $form.MinimumSize
     $form.PerformLayout()
     $layout.PerformLayout()
-    foreach ($control in @($wordTimestamps, $normalizeAudio, $previousText, $hallucinationFilter, $vocabulary, $glossaryPath, $actions, $log)) {
+    foreach ($control in @($mixedFirst, $mixedSecond, $wordTimestamps, $normalizeAudio, $previousText, $hallucinationFilter, $vocabulary, $glossaryPath, $actions, $log)) {
         if ($control.Right -gt $layout.ClientSize.Width - $layout.Padding.Right -or
             $control.Bottom -gt $layout.ClientSize.Height - $layout.Padding.Bottom) {
             throw "Control outside the minimum-size layout: $($control.AccessibleName) $($control.Text)"
@@ -74,6 +98,8 @@ $testDirectory = Join-Path $script:LauncherRoot ('.whisper-runner/launcher-setti
 try {
     $configuration = Join-Path $testDirectory 'settings.json'
     Copy-Item -LiteralPath (Join-Path $script:LauncherRoot 'whisper-settings.json') -Destination $configuration
+    & ([scriptblock]::Create($source)) -SettingsPath $configuration
+    $script:SettingsCase = 'pair'
     & ([scriptblock]::Create($source)) -SettingsPath $configuration
     $script:SettingsCase = 'legacy'
     [IO.File]::WriteAllText($configuration, '{"model":"small","language":null,"task":"transcribe","output_format":"srt"}')

@@ -2,6 +2,7 @@
     "model":  "large-v3-turbo",
     "device":  "auto",
     "language":  "es",
+    "mixed_languages":  null,
     "task":  "transcribe",
     "output_format":  "srt",
     "word_timestamps":  true,
