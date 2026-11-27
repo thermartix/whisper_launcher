@@ -1,15 +1,15 @@
 {
-    "model":  "large-v3-turbo",
+    "model":  "medium",
     "device":  "auto",
     "language":  "es",
-    "mixed_languages":  null,
     "task":  "transcribe",
-    "output_format":  "srt",
+    "output_format":  "vtt",
+    "decoding_preset":  "accuracy",
+    "mixed_languages":  null,
     "word_timestamps":  true,
     "normalize_audio":  true,
-    "decoding_preset":  "accuracy",
     "condition_on_previous_text":  false,
     "hallucination_filter":  true,
-    "vocabulary":  "Ainhoa, Tzeitel",
+    "vocabulary":  "Immunotec, Immunocal",
     "glossary_path":  "vocabulary/immunotec-es.txt"
 }
