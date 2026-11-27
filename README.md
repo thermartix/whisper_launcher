@@ -74,6 +74,7 @@ OpenAI estimates about 2 GB of VRAM for `small`, 5 GB for `medium`, 6 GB for `tu
 
 ## Troubleshooting
 
+- Version 1.8.2 shows transcription times as `04:02/~10:56`: 4 minutes, 2 seconds elapsed / approximately 10 minutes, 56 seconds remaining. Both standard and mixed-language transcription use this format; the remaining time updates as processing speed changes.
 - Standard Whisper can skip progress updates when it skips silence or possible hallucinations, leaving a successful run's final display below 100% (for example, 79%). Version 1.8.1 completes the final counter only after decoding succeeds, then explicitly reports writing output files. A percentage alone does not establish success: look for **Saved to** and the launcher's completion status. Errors and interrupted runs retain incomplete progress.
 - Each GUI run saves its settings, stdout, stderr and final exit status to a unique file in `.whisper-runner/logs`. The path appears in the window after the run. Logs are flushed as output arrives, so available diagnostics survive forced shutdown. Logs contain local media paths, vocabulary settings and backend messages; delete older logs when no longer needed. Earlier versions did not save their window logs.
 - If an older launcher left Python running after its window was killed, end the specific Whisper Python process (or its runner process tree) in Task Manager once. The new process ownership applies to runs started with the updated launcher. A slow large model can be cancelled and restarted with `small`, `base` or `tiny`.

@@ -22,6 +22,8 @@ MIXED_LANGUAGES = "multilingual"
 SAMPLE_RATE = 16000
 OUTPUT_FORMATS = ("txt", "srt", "vtt", "tsv", "json")
 PROMPT_TOKEN_LIMIT = 200
+# Show elapsed / estimated remaining time without tqdm's comparison-like separator.
+TRANSCRIPTION_BAR_FORMAT = "{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}/~{remaining}, {rate_fmt}{postfix}]"
 
 # Windows can cache models without symlinks; no elevation or Developer Mode is needed.
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -323,6 +325,10 @@ def completed_whisper_progress():
     original = backend.tqdm
 
     class CompletionProgress(tqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs["bar_format"] = TRANSCRIPTION_BAR_FORMAT
+            super().__init__(*args, **kwargs)
+
         def __exit__(self, exc_type, exc_value, traceback):
             # Whisper's silence/hallucination branches can bypass pbar.update().
             # Do not present an exception or interrupted run as 100% complete.
@@ -441,7 +447,8 @@ def run_mixed_model(audio, clips, settings, device, model_path):
     )
     # Track the original timeline, including silence skipped by the speech detector.
     decoded = []
-    with tqdm(total=round(info.duration), desc="Transcribing", unit="s") as progress:
+    with tqdm(total=round(info.duration), desc="Transcribing", unit="s",
+              bar_format=TRANSCRIPTION_BAR_FORMAT) as progress:
         for segment in segments:
             decoded.append(segment)
             end = min(round(segment.end), progress.total)
