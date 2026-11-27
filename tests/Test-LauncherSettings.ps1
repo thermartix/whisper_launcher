@@ -98,6 +98,13 @@ $testDirectory = Join-Path $script:LauncherRoot ('.whisper-runner/launcher-setti
 try {
     $configuration = Join-Path $testDirectory 'settings.json'
     Copy-Item -LiteralPath (Join-Path $script:LauncherRoot 'whisper-settings.json') -Destination $configuration
+    # The user's saved defaults can change independently of the form's preset contract.
+    $fixture = Get-Content -LiteralPath $configuration -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($entry in @{decoding_preset='accuracy'; normalize_audio=$true; condition_on_previous_text=$false;
+        hallucination_filter=$true; vocabulary='Ainhoa, Tzeitel'; glossary_path='vocabulary/immunotec-es.txt'}.GetEnumerator()) {
+        $fixture | Add-Member -NotePropertyName $entry.Key -NotePropertyValue $entry.Value -Force
+    }
+    [IO.File]::WriteAllText($configuration, ($fixture | ConvertTo-Json))
     & ([scriptblock]::Create($source)) -SettingsPath $configuration
     $script:SettingsCase = 'pair'
     & ([scriptblock]::Create($source)) -SettingsPath $configuration

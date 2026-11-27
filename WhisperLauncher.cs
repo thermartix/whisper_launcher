@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 
 internal static class WhisperLauncher
@@ -17,10 +18,11 @@ internal static class WhisperLauncher
         }
 
         // Start the existing WinForms launcher without creating a PowerShell console.
+        string gateName = @"Local\Whisper-UI-" + Guid.NewGuid().ToString("N");
         var startInfo = new ProcessStartInfo
         {
             FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-            Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -File \"" + script + "\"",
+            Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -File \"" + script + "\" -LauncherGate \"" + gateName + "\"",
             WorkingDirectory = directory,
             UseShellExecute = false,
             CreateNoWindow = true
@@ -28,8 +30,21 @@ internal static class WhisperLauncher
 
         try
         {
+            using (var job = new LauncherProcessJob())
+            using (var gate = new EventWaitHandle(false, EventResetMode.ManualReset, gateName))
             using (Process launcher = Process.Start(startInfo))
             {
+                // Killing the executable also closes the UI and its nested runner job.
+                try
+                {
+                    job.Assign(launcher);
+                    gate.Set();
+                }
+                catch
+                {
+                    if (!launcher.HasExited) launcher.Kill();
+                    throw;
+                }
                 launcher.WaitForExit();
                 return launcher.ExitCode;
             }

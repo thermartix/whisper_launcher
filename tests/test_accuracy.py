@@ -82,7 +82,8 @@ class VocabularyTests(unittest.TestCase):
         self.assertIsNone(transcribe.vocabulary_prompt({}, unexpected))
 
     def test_default_glossary_keeps_user_names_separate_from_brand_terms(self):
-        settings = json.loads(transcribe.DEFAULT_SETTINGS.read_text(encoding="utf-8-sig"))
+        # Saved defaults are user-editable; test glossary merging with a fixed preset.
+        settings = {"vocabulary": "Ainhoa, Tzeitel", "glossary_path": "vocabulary/immunotec-es.txt"}
         terms = transcribe.vocabulary_terms(settings)
         self.assertEqual(terms[:2], ["Ainhoa", "Tzeitel"])
         for term in ("Immunotec", "Immunocal", "BDN", "Bono de Desarrollo de Negocio", "VTOC"):

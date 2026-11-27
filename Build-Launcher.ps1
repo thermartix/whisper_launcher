@@ -19,7 +19,7 @@ using System.Reflection;
 [assembly: AssemblyFileVersion("${version}.0")]
 "@)
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll `
-        "/out:$executable" (Join-Path $PSScriptRoot 'WhisperLauncher.cs') $assemblyInfo
+        "/out:$executable" (Join-Path $PSScriptRoot 'WhisperLauncher.cs') (Join-Path $PSScriptRoot 'LauncherProcessJob.cs') $assemblyInfo
     if ($LASTEXITCODE -ne 0) { throw 'Building Whisper Launcher.exe failed.' }
     Copy-Item -LiteralPath $executable -Destination $PSScriptRoot -Force
 } finally {

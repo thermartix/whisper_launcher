@@ -1,6 +1,8 @@
 """Run the configured Whisper preset on one local media file."""
 
 import argparse
+from contextlib import contextmanager
+import importlib
 import json
 import math
 import os
@@ -11,6 +13,7 @@ from html import escape
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parent
@@ -311,6 +314,30 @@ def prepare_audio(audio, settings):
     return output
 
 
+@contextmanager
+def completed_whisper_progress():
+    """Include skipped silence in the final progress count, only after successful decoding."""
+    from tqdm import tqdm
+
+    backend = importlib.import_module("whisper.transcribe")
+    original = backend.tqdm
+
+    class CompletionProgress(tqdm):
+        def __exit__(self, exc_type, exc_value, traceback):
+            # Whisper's silence/hallucination branches can bypass pbar.update().
+            # Do not present an exception or interrupted run as 100% complete.
+            if exc_type is None and self.total is not None:
+                self.update(max(0, self.total - self.n))
+            return super().__exit__(exc_type, exc_value, traceback)
+
+    # Scope the adapter to the pinned backend, leaving downloads and other tqdm users alone.
+    backend.tqdm = SimpleNamespace(tqdm=CompletionProgress)
+    try:
+        yield
+    finally:
+        backend.tqdm = original
+
+
 def run_model(audio, settings, device):
     import torch
     import whisper
@@ -325,16 +352,19 @@ def run_model(audio, settings, device):
 
     prompt = vocabulary_prompt(settings, lambda text: get_tokenizer(model.is_multilingual).encode(text))
     print(f"Running {settings['task']}...")
-    return model.transcribe(
-        audio,
-        language=settings["language"],
-        task=settings["task"],
-        fp16=device == "cuda",
-        verbose=False,
-        initial_prompt=prompt,
-        carry_initial_prompt=bool(prompt),
-        **decoding_options(settings),
-    )
+    with completed_whisper_progress():
+        result = model.transcribe(
+            audio,
+            language=settings["language"],
+            task=settings["task"],
+            fp16=device == "cuda",
+            verbose=False,
+            initial_prompt=prompt,
+            carry_initial_prompt=bool(prompt),
+            **decoding_options(settings),
+        )
+    print("Transcription decoding complete. Writing output files...")
+    return result
 
 
 def infer(audio, settings, preference):

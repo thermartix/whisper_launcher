@@ -2,10 +2,19 @@
 param(
     [string]$MediaPath,
     [string]$SettingsPath = (Join-Path $PSScriptRoot 'whisper-settings.json'),
-    [switch]$OpenOutput
+    [switch]$OpenOutput,
+    [string]$LauncherGate
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($LauncherGate) {
+    # Do not start Python/installers before the GUI owns this runner's process tree.
+    $gate = [Threading.EventWaitHandle]::OpenExisting($LauncherGate)
+    try {
+        if (-not $gate.WaitOne(30000)) { throw 'The launcher did not initialize the runner.' }
+    } finally { $gate.Dispose() }
+}
 
 if (-not $PSBoundParameters.ContainsKey('MediaPath')) {
     try {

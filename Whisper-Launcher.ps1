@@ -4,6 +4,9 @@ param([string]$SettingsPath)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+if (-not ('LauncherProcessJob' -as [type])) {
+    Add-Type -Path (Join-Path $PSScriptRoot 'LauncherProcessJob.cs')
+}
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 function Add-Label($row, $text) {
@@ -327,7 +330,11 @@ $start.AutoSize = $true
 $save = [System.Windows.Forms.Button]::new()
 $save.Text = 'Save as defaults'
 $save.AutoSize = $true
-$actions.Controls.AddRange(@($start, $save))
+$cancel = [System.Windows.Forms.Button]::new()
+$cancel.Text = 'Cancel'
+$cancel.AutoSize = $true
+$cancel.Enabled = $false
+$actions.Controls.AddRange(@($start, $cancel, $save))
 $layout.Controls.Add($actions, 0, 15)
 $layout.SetColumnSpan($actions, 3)
 $form.AcceptButton = $start
@@ -370,13 +377,39 @@ $save.Add_Click({
     }
 })
 
-$run = @{Process=$null; Settings=$null; Streams=[ordered]@{}; LogTail=''; Started=$null}
+$run = @{Process=$null; Settings=$null; Streams=[ordered]@{}; LogTail=''; Started=$null;
+    Job=$null; Gate=$null; Cancelled=$false; CloseWhenFinished=$false; LogWriter=$null; LogPath=$null; LogError=$null}
+
+function Write-RunLog([string]$Text) {
+    if (-not $run.LogWriter) { return }
+    try { $run.LogWriter.Write($Text) } catch {
+        # A full disk must not stop pipe draining, cancellation or window shutdown.
+        $run.LogError = $_.Exception.Message
+        try { $run.LogWriter.Dispose() } catch { }
+        $run.LogWriter = $null
+    }
+}
+
+function Stop-Run {
+    if (-not $run.Process -or $run.Cancelled) { return }
+    # TerminateJobObject requests termination without waiting on Python or native inference.
+    # The timer continues draining streams until the terminated processes release their pipes.
+    $run.Job.Terminate()
+    $run.Cancelled = $true
+    $cancel.Enabled = $false
+    $status.Text = 'Cancelling setup and transcription...'
+}
+$cancel.Add_Click({
+    try { Stop-Run } catch { $status.Text = "Could not cancel. $($_.Exception.Message)" }
+})
+
 $timer = [System.Windows.Forms.Timer]::new()
 $timer.Interval = 150
 $timer.Add_Tick({
     # Keep the window visibly active while decoding, installing packages, or waiting for downloads.
     $elapsed = [DateTime]::UtcNow - $run.Started
-    $status.Text = 'Running setup and transcription... {0} elapsed' -f $elapsed.ToString('hh\:mm\:ss')
+    $activity = if ($run.Cancelled) { 'Cancelling setup and transcription...' } else { 'Running setup and transcription...' }
+    $status.Text = '{0} {1} elapsed' -f $activity, $elapsed.ToString('hh\:mm\:ss')
     # Poll both redirected streams without blocking the form or filling either pipe.
     $lines = [Collections.Generic.List[string]]::new()
     foreach ($stream in @($run.Streams.Values)) {
@@ -387,7 +420,9 @@ $timer.Add_Tick({
                 Add-LogChunk $stream "`n" $lines
                 break
             }
-            Add-LogChunk $stream ([string]::new($stream.Buffer, 0, $length)) $lines
+            $chunk = [string]::new($stream.Buffer, 0, $length)
+            Write-RunLog $chunk
+            Add-LogChunk $stream $chunk $lines
             $stream.Pending = $stream.Reader.ReadAsync($stream.Buffer, 0, $stream.Buffer.Length)
         }
     }
@@ -409,17 +444,33 @@ $timer.Add_Tick({
 
     if ($run.Process.HasExited -and -not ($run.Streams.Values | Where-Object { $_.Pending })) {
         $timer.Stop()
-        $status.Text = if ($run.Process.ExitCode -eq 0) {
+        $status.Text = if ($run.Cancelled) {
+            'Cancelled. Choose a smaller model or click Transcribe to start again.'
+        } elseif ($run.Process.ExitCode -eq 0) {
             'Transcription complete. The log shows where your files were saved.'
         } else {
             'Transcription failed. See the log for details.'
         }
+        Write-RunLog ("`r`n{0} Runner exit code: {1}.`r`n" -f $status.Text, $run.Process.ExitCode)
+        if ($run.LogWriter) { $run.LogWriter.Dispose() }
+        $run.LogWriter = $null
+        if ($run.LogError) {
+            $log.AppendText("`r`nCould not finish saving log $($run.LogPath): $($run.LogError)`r`n")
+        } else {
+            $log.AppendText("`r`nLog saved to $($run.LogPath)`r`n")
+        }
         $run.Process.Dispose()
         $run.Process = $null
+        $run.Job.Dispose()
+        $run.Job = $null
+        $run.Gate.Dispose()
+        $run.Gate = $null
         $run.Streams.Clear()
         [IO.File]::Delete($run.Settings)
         $run.Settings = $null
         $start.Enabled = $true
+        $cancel.Enabled = $false
+        if ($run.CloseWhenFinished) { $form.Close() }
     }
 })
 
@@ -436,7 +487,11 @@ $start.Add_Click({
         $runner = Join-Path $PSScriptRoot 'Run-Whisper.ps1'
         $info = [Diagnostics.ProcessStartInfo]::new()
         $info.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -MediaPath "{1}" -SettingsPath "{2}" -OpenOutput' -f $runner, $file.FullName, $run.Settings
+        # The runner waits for assignment to its job before it may spawn any children.
+        $gateName = 'Local\Whisper-' + [guid]::NewGuid().ToString('N')
+        $run.Gate = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $gateName)
+        $run.Job = [LauncherProcessJob]::new()
+        $info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -MediaPath "{1}" -SettingsPath "{2}" -LauncherGate "{3}" -OpenOutput' -f $runner, $file.FullName, $run.Settings, $gateName
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true
         $info.RedirectStandardOutput = $true
@@ -444,7 +499,18 @@ $start.Add_Click({
         $info.StandardOutputEncoding = [Text.Encoding]::UTF8
         $info.StandardErrorEncoding = [Text.Encoding]::UTF8
 
+        $logDirectory = Join-Path $PSScriptRoot '.whisper-runner\logs'
+        [void][IO.Directory]::CreateDirectory($logDirectory)
+        $run.LogPath = Join-Path $logDirectory ('run-{0}-{1}.log' -f [DateTime]::Now.ToString('yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N'))
+        $run.LogWriter = [IO.StreamWriter]::new($run.LogPath, $false, [Text.UTF8Encoding]::new($false))
+        $run.LogWriter.AutoFlush = $true
+        $run.LogError = $null
+        $run.LogWriter.WriteLine("Selected: $($file.FullName)`r`nSettings: $json")
+        $run.Cancelled = $false
+        $run.CloseWhenFinished = $false
         $run.Process = [Diagnostics.Process]::Start($info)
+        $run.Job.Assign($run.Process)
+        [void]$run.Gate.Set()
         foreach ($name in 'StandardOutput', 'StandardError') {
             $reader = $run.Process.$name
             $buffer = [char[]]::new(4096)
@@ -459,10 +525,27 @@ $start.Add_Click({
         $log.Clear()
         $run.LogTail = ''
         $start.Enabled = $false
+        $cancel.Enabled = $true
         $status.Text = 'Running setup and transcription...'
         $run.Started = [DateTime]::UtcNow
         $timer.Start()
     } catch {
+        # No setup or inference may survive a partially initialized launch.
+        if ($run.Process) {
+            if (-not $run.Process.HasExited) { $run.Process.Kill() }
+            $run.Process.Dispose()
+            $run.Process = $null
+        }
+        if ($run.Job) { $run.Job.Dispose(); $run.Job = $null }
+        if ($run.Gate) { $run.Gate.Dispose(); $run.Gate = $null }
+        if ($run.LogWriter) {
+            $run.LogWriter.Dispose()
+            $run.LogWriter = $null
+        }
+        $run.Streams.Clear()
+        $timer.Stop()
+        $start.Enabled = $true
+        $cancel.Enabled = $false
         if ($run.Settings) {
             [IO.File]::Delete($run.Settings)
             $run.Settings = $null
@@ -473,15 +556,24 @@ $start.Add_Click({
 
 $form.Add_FormClosing({
     param($sender, $eventArgs)
-    if ($run.Process -and $eventArgs.CloseReason -eq 'UserClosing') {
+    if ($run.Process) {
         $eventArgs.Cancel = $true
-        $status.Text = 'Transcription is running. You can close this window when it finishes.'
+        try {
+            $run.CloseWhenFinished = $true
+            Stop-Run
+        } catch {
+            $run.CloseWhenFinished = $false
+            $status.Text = "Could not stop the runner. $($_.Exception.Message)"
+        }
     }
 })
 
 try {
     [void]$form.ShowDialog()
 } finally {
+    if ($run.Job) { $run.Job.Dispose() }
+    if ($run.Gate) { $run.Gate.Dispose() }
+    if ($run.LogWriter) { $run.LogWriter.Dispose() }
     $timer.Dispose()
     $toolTips.Dispose()
     $form.Dispose()
